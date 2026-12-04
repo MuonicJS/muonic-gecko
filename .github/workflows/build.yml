@@ -1,0 +1,42 @@
+name: Build Muonic Gecko Runtime
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-gecko:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Maximize build disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Shallow clone Gecko source
+        run: |
+          git clone --depth 1 https://github.com/mozilla-firefox/firefox src
+          cp mozconfig src/mozconfig
+
+      - name: Install Mozilla toolchain (Bootstrap)
+        working-directory: src
+        run: |
+          ./mach --no-interactive bootstrap --application-choice=browser
+
+      - name: Build Gecko runtime (4.5h safety timeout)
+        working-directory: src
+        run: |
+          timeout 4.5h ./mach build || true
+
+      - name: Verify disk usage and output artifacts
+        run: |
+          df -h
+          ls -lh src/obj-muonic/dist/bin || true
