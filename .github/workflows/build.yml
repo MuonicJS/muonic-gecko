@@ -92,22 +92,34 @@ jobs:
         run: |
           ./mach --no-interactive bootstrap --application-choice=browser
 
-      - name: Build Gecko runtime
+      # 🔥 MODIFICADO: Build + Package
+      - name: Build and Package Gecko runtime
         if: steps.check_stable.outputs.skip_build == 'false'
         working-directory: src
         env:
           RUSTC_WRAPPER: /usr/local/bin/sccache
         run: |
           ./mach build
+          ./mach package
           sccache --show-stats
 
+      # 🔥 MODIFICADO: Empaquetado extrayendo el .tar.xz oficial
       - name: Package Gecko SDK & Runtime safely
         if: steps.check_stable.outputs.skip_build == 'false'
-        working-directory: src/obj-muonic/dist
+        working-directory: src/obj-muonic
         run: |
-          mkdir -p /tmp/pkg/bin /tmp/pkg/include
-          cp -a bin/* /tmp/pkg/bin/
-          cp -rL include/* /tmp/pkg/include/ 2>/dev/null || true
+          mkdir -p /tmp/pkg/bin /tmp/pkg/include /tmp/pkg/lib
+          
+          # Extraer el paquete oficial generado por ./mach package (incluye omni.ja y dependentlibs.list)
+          tar -xf dist/firefox-*.tar.* -C /tmp/pkg/bin --strip-components=1
+          
+          # Copiar cabeceras resolviendo enlaces simbólicos
+          cp -rL dist/include/* /tmp/pkg/include/ 2>/dev/null || true
+          
+          # Copiar libmozglue.a por si se requiere enlazar nativamente en el futuro
+          find . -name "libmozglue.a" -exec cp {} /tmp/pkg/lib/ \; 2>/dev/null || true
+          
+          # Crear el tarball final
           tar -czf ${{ github.workspace }}/muonic-gecko-linux-x64.tar.gz \
             --transform 's,^pkg,muonic-gecko-linux-x64,' -C /tmp pkg
 
