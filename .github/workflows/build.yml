@@ -2,8 +2,14 @@ name: Build Muonic Gecko Runtime
 
 on:
   workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Force compilation even if the Release already exists'
+        required: false
+        type: boolean
+        default: false
   schedule:
-    - cron: '0 3 * * 0' # Refresco semanal del caché para evitar el cold build
+    - cron: '0 3 * * 0'
 
 permissions:
   contents: write
@@ -23,12 +29,38 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Free up disk space (~50 GB)
+      - name: Check for latest Stable Firefox
+        id: check_stable
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          STABLE_VERSION=$(curl -s https://product-details.mozilla.org/1.0/firefox_versions.json | jq -r '.LATEST_FIREFOX_VERSION')
+          echo "Current stable version: $STABLE_VERSION"
+          
+          GECKO_TAG="FIREFOX_$(echo $STABLE_VERSION | tr '.' '_')_RELEASE"
+          echo "Corresponding Gecko Tag: $GECKO_TAG"
+          echo "gecko_tag=$GECKO_TAG" >> $GITHUB_OUTPUT
+          echo "version=$STABLE_VERSION" >> $GITHUB_OUTPUT
+          
+          if [ "${{ github.event.inputs.force_build }}" == "true" ]; then
+            echo "force_build enabled. Skipping release check."
+            echo "skip_build=false" >> $GITHUB_OUTPUT
+          elif gh release view "v${STABLE_VERSION}-gecko" > /dev/null 2>&1; then
+            echo "Release v${STABLE_VERSION}-gecko already exists. Skipping build."
+            echo "skip_build=true" >> $GITHUB_OUTPUT
+          else
+            echo "New version detected! Starting build..."
+            echo "skip_build=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Free up disk space
+        if: steps.check_stable.outputs.skip_build == 'false'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
           sudo docker image prune --all --force
 
       - name: Restore sccache
+        if: steps.check_stable.outputs.skip_build == 'false'
         uses: actions/cache@v4
         with:
           path: /tmp/.sccache
@@ -38,6 +70,7 @@ jobs:
             sccache-gecko-${{ runner.os }}-
 
       - name: Install prebuilt sccache
+        if: steps.check_stable.outputs.skip_build == 'false'
         run: |
           curl -sL -o sccache.tar.gz \
             "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
@@ -46,17 +79,21 @@ jobs:
           sccache --version
 
       - name: Shallow clone Gecko source
+        if: steps.check_stable.outputs.skip_build == 'false'
         run: |
-          git clone --depth 1 https://github.com/mozilla-firefox/firefox src
+          git clone --depth 1 --branch ${{ steps.check_stable.outputs.gecko_tag }} \
+            https://github.com/mozilla-firefox/firefox src
           cp mozconfig src/mozconfig
           echo 'ac_add_options --with-ccache=/usr/local/bin/sccache' >> src/mozconfig
 
       - name: Install Mozilla toolchain (Bootstrap)
+        if: steps.check_stable.outputs.skip_build == 'false'
         working-directory: src
         run: |
           ./mach --no-interactive bootstrap --application-choice=browser
 
       - name: Build Gecko runtime
+        if: steps.check_stable.outputs.skip_build == 'false'
         working-directory: src
         env:
           RUSTC_WRAPPER: /usr/local/bin/sccache
@@ -65,20 +102,20 @@ jobs:
           sccache --show-stats
 
       - name: Package Gecko SDK & Runtime safely
+        if: steps.check_stable.outputs.skip_build == 'false'
         working-directory: src/obj-muonic/dist
         run: |
           mkdir -p /tmp/pkg/bin /tmp/pkg/include
           cp -a bin/* /tmp/pkg/bin/
           cp -rL include/* /tmp/pkg/include/ 2>/dev/null || true
-          
-          # Ruta corregida usando el contexto de GitHub
           tar -czf ${{ github.workspace }}/muonic-gecko-linux-x64.tar.gz \
             --transform 's,^pkg,muonic-gecko-linux-x64,' -C /tmp pkg
 
       - name: Publish Release
+        if: steps.check_stable.outputs.skip_build == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0-gecko
-          name: Muonic Gecko Runtime v0.1.0 (Linux x64)
+          tag_name: v${{ steps.check_stable.outputs.version }}-gecko
+          name: Muonic Gecko Runtime v${{ steps.check_stable.outputs.version }} (Linux x64)
           files: muonic-gecko-linux-x64.tar.gz
           overwrite_files: true
